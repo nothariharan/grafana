@@ -44,10 +44,15 @@ interface ObjectMeta {
   resourceVersion: string;
 }
 
-export interface SettingsSpec<T extends KeyValue = {}> {
+export interface WrappedSettingsSpec<T extends KeyValue = {}> {
   enabled: boolean;
-  pinned: boolean;
   jsonData: T;
+}
+
+export type SettingsSpec = WrappedSettingsSpec | Record<string, unknown>;
+
+export function isWrappedSettingsSpec(spec: SettingsSpec): spec is WrappedSettingsSpec {
+  return typeof spec.enabled === 'boolean' && Object.hasOwn(spec, 'jsonData');
 }
 
 export interface Settings {
