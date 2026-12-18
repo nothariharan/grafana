@@ -1,3 +1,5 @@
+import { cloneDeep } from 'lodash';
+
 import { config } from '@grafana/runtime';
 import { FlagKeys, getFeatureFlagClient } from '@grafana/runtime/internal';
 import {
@@ -116,7 +118,8 @@ export function transformSaveModelSchemaV2ToScene(
   dto: DashboardWithLoadInfo<DashboardV2Spec>,
   options?: LoadDashboardOptions
 ): DashboardScene {
-  const { spec: dashboard, metadata, apiVersion } = dto;
+  const { metadata, apiVersion } = dto;
+  const dashboard = withUniqueElementIds(dto.spec);
 
   const isSnapshot = Boolean(metadata.annotations?.[AnnoKeyDashboardIsSnapshot]);
 
@@ -273,7 +276,7 @@ export function transformSaveModelSchemaV2ToScene(
     'v2'
   );
 
-  dashboardScene.setInitialSaveModel(dto.spec, dto.metadata, apiVersion);
+  dashboardScene.setInitialSaveModel(dashboard, dto.metadata, apiVersion);
 
   // Enable panel profiling for this dashboard using the composed SceneRenderProfiler
   enablePanelProfilingForDashboard(dashboardScene, metadata.name);
@@ -601,6 +604,31 @@ function createSnapshotVariable(variable: TypedVariableModelV2): SceneVariable {
     hide: transformVariableHideToEnumV1(variable.spec.hide),
   });
   return snapshotVariable;
+}
+
+// The frontend keys panels by `spec.id`, so two elements with the same id would both save as the
+// first one and drop the other. Keep the first element's id and give each later one the next free id.
+export function withUniqueElementIds(dashboard: DashboardV2Spec): DashboardV2Spec {
+  const elements = Object.entries(dashboard.elements ?? {});
+  // Specs from the API aren't validated, so an id can be a string or missing. Panel keys stringify the
+  // id, which makes 2 and "2" the same panel.
+  let nextId = Math.max(0, ...elements.map(([, element]) => Number(element.spec.id)).filter(Number.isFinite)) + 1;
+  const seen = new Set<string>();
+  let changed: DashboardV2Spec['elements'] | undefined;
+
+  for (const [name, element] of elements) {
+    const key = String(element.spec.id);
+    if (!seen.has(key)) {
+      seen.add(key);
+      continue;
+    }
+    changed ??= { ...dashboard.elements };
+    const renumbered = cloneDeep(element);
+    renumbered.spec.id = nextId++;
+    changed[name] = renumbered;
+  }
+
+  return changed ? { ...dashboard, elements: changed } : dashboard;
 }
 
 export function getPanelElement(dashboard: DashboardV2Spec, elementName: string): PanelKind | undefined {
