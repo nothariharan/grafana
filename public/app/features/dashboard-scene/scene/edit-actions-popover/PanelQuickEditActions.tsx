@@ -9,7 +9,7 @@ import { IconButton, Text, useStyles2 } from '@grafana/ui';
 
 import { QuickEditButtons } from '../../quick-edits/QuickEditButtons';
 import { usePanelQuickEditsView } from '../../quick-edits/panelQuickEditsView';
-import { useQuickEdits } from '../../quick-edits/useQuickEdits';
+import { getQuickEditsMode, useQuickEdits } from '../../quick-edits/useQuickEdits';
 import { isRepeatCloneOrChildOf } from '../../utils/clone';
 import { DashboardInteractions } from '../../utils/interactions';
 import { isLibraryPanel } from '../../utils/utils';
@@ -55,7 +55,7 @@ export function PanelActionsWithQuickEdits({ panel, spacing = 'edit-actions', ch
   const swapStyles = useStyles2(getSwapStyles, spacing);
   const offersQuickEdits = useOffersQuickEdits(panel);
   const [showQuickEdits, setShowQuickEdits] = usePanelQuickEditsView(panel);
-  // Built only once shown, as the popover mounts on every hover in edit mode.
+  // Built only once shown, as the popover mounts on every panel hover.
   const quickEdits = useQuickEdits(panel, showQuickEdits);
   const { holdOpen, getReference } = useEditActionsPopover();
   const [bar, setBar] = useState<HTMLDivElement | null>(null);
@@ -96,6 +96,7 @@ export function PanelActionsWithQuickEdits({ panel, spacing = 'edit-actions', ch
     DashboardInteractions.panelQuickEditsShown({
       panel_type: panel.state.pluginId,
       panel_id: getPanelIdForVizPanel(panel),
+      mode: getQuickEditsMode(panel),
     });
   };
 
