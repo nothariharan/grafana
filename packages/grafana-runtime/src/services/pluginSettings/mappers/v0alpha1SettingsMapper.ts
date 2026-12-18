@@ -19,9 +19,10 @@ import {
 import type { Include as v0alpha1Include, Spec as v0alpha1Spec } from '../../pluginMeta/types/meta/types.spec.gen';
 import { logPluginSettingsWarning } from '../logging';
 import {
+  isWrappedSettingsSpec,
   type Settings as v0alpha1Settings,
   type SettingsMapper,
-  type SettingsSpec as v0alpha1SettingsSpec,
+  type WrappedSettingsSpec as v0alpha1SettingsSpec,
   type InlineSecureValues as v0alpha1InlineSecureValues,
 } from '../types';
 
@@ -32,7 +33,6 @@ import {
  */
 export function settingsSpecMapper(stored: v0alpha1SettingsSpec, data: Partial<PluginMeta>): v0alpha1SettingsSpec {
   const result: v0alpha1SettingsSpec = { ...stored };
-
   if (data.enabled !== undefined) {
     result.enabled = data.enabled;
   }
@@ -242,14 +242,17 @@ export const v0alpha1SettingsMapper: SettingsMapper = (spec, settings) => {
   const specMappings = v0alpha1SpecMapper(spec);
 
   if (spec.pluginJson.type === 'app' && settings) {
-    const { enabled, jsonData, pinned } = settings.spec;
+    const settingsMappings = isWrappedSettingsSpec(settings.spec)
+      ? {
+          enabled: specMappings.autoEnabled ? true : settings.spec.enabled,
+          jsonData: settings.spec.jsonData,
+        }
+      : { enabled: true, jsonData: settings.spec };
     const secureJsonFields = secureJsonFieldsMapper(settings);
 
     return {
       ...specMappings,
-      enabled: specMappings.autoEnabled ? true : enabled,
-      jsonData,
-      pinned: specMappings.autoEnabled ? true : pinned,
+      ...settingsMappings,
       secureJsonFields,
     };
   }
@@ -257,7 +260,6 @@ export const v0alpha1SettingsMapper: SettingsMapper = (spec, settings) => {
   return {
     ...specMappings,
     enabled: false,
-    pinned: false,
     jsonData: {},
     secureJsonFields: {},
   };
