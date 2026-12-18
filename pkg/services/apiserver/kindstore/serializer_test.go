@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -13,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/managedfields"
 	"k8s.io/apiserver/pkg/warning"
 
 	"github.com/grafana/grafana-app-sdk/app"
@@ -447,7 +450,7 @@ func TestConversionSerializerPreservesApplyConflicts(t *testing.T) {
 			sourceGVK := schema.GroupVersionKind{Group: "example-app", Version: versions[0], Kind: "TestKind"}
 			targetGVK := sourceGVK
 			targetGVK.Version = versions[1]
-			manager, err := newFieldManager(sourceGVK, nil)
+			manager, err := newFieldManager(sourceGVK, nil, nil)
 			require.NoError(t, err)
 			live := &unstructured.Unstructured{}
 			live.SetGroupVersionKind(sourceGVK)
@@ -473,7 +476,7 @@ func TestConversionSerializerPreservesApplyConflicts(t *testing.T) {
 			converted.SetManagedFields(fields)
 			decoded, err := conversionTestSerializer(t, converted).Decode(t.Context(), raw, nil)
 			require.NoError(t, err)
-			targetManager, err := newFieldManager(targetGVK, nil)
+			targetManager, err := newFieldManager(targetGVK, nil, nil)
 			require.NoError(t, err)
 			patch := converted.DeepCopy()
 			patch.SetManagedFields(nil)
@@ -578,7 +581,7 @@ func TestConversionSerializerPreservesOwnershipWhenConverterCopiesMetadata(t *te
 			require.NoError(t, err)
 			require.Equal(t, fields, decoded.(*unstructured.Unstructured).GetManagedFields())
 
-			manager, err := newFieldManager(converted.GroupVersionKind(), nil)
+			manager, err := newFieldManager(converted.GroupVersionKind(), nil, nil)
 			require.NoError(t, err)
 			patch := converted.DeepCopy()
 			patch.SetManagedFields(nil)
@@ -751,4 +754,65 @@ func TestConversionSerializerBatchRejectsPartialResults(t *testing.T) {
 			require.Empty(t, recorder.warnings)
 		})
 	}
+}
+
+func TestConversionPreservesListMapOwnership(t *testing.T) {
+	const servedSchema = `{
+		"TestKind":{"type":"object","properties":{"spec":{"type":"object","properties":{
+			"ports":{"type":"array","x-kubernetes-list-type":"map","x-kubernetes-list-map-keys":["name"],"items":{
+				"type":"object","properties":{"name":{"type":"string"},"port":{"type":"integer"}},"required":["name"]
+			}}
+		}}}}
+	}`
+	s, err := structuralFor(t, servedSchema)
+	require.NoError(t, err)
+	models, err := s.ManagedFieldsModels()
+	require.NoError(t, err)
+	converter, err := managedfields.NewTypeConverter(models, false)
+	require.NoError(t, err)
+	original := newTestResource()
+	original.SetAPIVersion("test-app/v1")
+	original.Object["spec"] = map[string]any{"ports": []any{map[string]any{"name": "http", "port": int64(80)}}}
+	delete(original.Object, "status")
+	fields := []metav1.ManagedFieldsEntry{{
+		Manager: "owner", Operation: metav1.ManagedFieldsOperationApply,
+		APIVersion: original.GetAPIVersion(), FieldsType: "FieldsV1",
+		FieldsV1: metav1.NewFieldsV1(`{"f:spec":{"f:ports":{"k:{\"name\":\"http\"}":{".":{},"f:name":{},"f:port":{}}}}}`),
+	}}
+	original.SetManagedFields(fields)
+	converted := original.DeepCopy()
+	converted.SetGroupVersionKind(s.gvk)
+
+	serializer := &conversionSerializer{gvk: s.gvk, typeConverter: converter, structural: s.structural}
+	require.Equal(t, fields, serializer.convertedManagedFields(original, converted))
+
+	original.Object["spec"].(map[string]any)["legacy"] = "removed in the served version"
+	require.Equal(t, fields, serializer.convertedManagedFields(original, converted))
+	require.Contains(t, original.Object["spec"], "legacy")
+
+	mixed := original.GetManagedFields()
+	mixed[0].FieldsV1 = metav1.NewFieldsV1(`{"f:spec":{"f:legacy":{},"f:ports":{"k:{\"name\":\"http\"}":{".":{},"f:name":{},"f:port":{}}}}}`)
+	original.SetManagedFields(mixed)
+	converted.SetManagedFields(mixed)
+	raw, err := converted.MarshalJSON()
+	require.NoError(t, err)
+	live, err := serializer.finishConversion(original, raw)
+	require.NoError(t, err)
+	require.Equal(t, fields, live.GetManagedFields())
+
+	// The router registers models for every served version when applying changes.
+	source, err := structuralFor(t, strings.Replace(servedSchema, `"ports":`, `"legacy":{"type":"string"},"ports":`, 1))
+	require.NoError(t, err)
+	source.gvk = original.GroupVersionKind()
+	sourceModels, err := source.ManagedFieldsModels()
+	require.NoError(t, err)
+	maps.Copy(models, sourceModels)
+	manager, err := newFieldManager(s.gvk, s.GetResetFields(), models)
+	require.NoError(t, err)
+	patch := live.DeepCopy()
+	patch.SetManagedFields(nil)
+	patch.Object["spec"] = map[string]any{"ports": []any{map[string]any{"name": "http", "port": int64(8080)}}}
+	_, err = manager.Apply(live, patch, "other", false)
+	require.True(t, apierrors.IsConflict(err), "expected a conflict over the retained port, got %v", err)
+	require.ErrorContains(t, err, `conflict with "owner"`)
 }
